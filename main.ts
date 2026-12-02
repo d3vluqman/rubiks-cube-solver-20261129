@@ -10,8 +10,7 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 const EXP = +(process.env.EXP ?? 8); // phase-1 table exact to this depth
 const BMAX = +(process.env.BMAX ?? 4);
 const QMAX = 10; // longest phase 2
-const TOTAL = +(process.env.TOTAL ?? 60e6); // search nodes for the whole set
-const RESERVE = +(process.env.RESERVE ?? 2e6); // nodes kept for each cube still to come
+const TOTAL = +(process.env.TOTAL ?? 120e6); // search nodes for the whole set
 const LOG = process.env.LOG ? (...a) => console.error(...a) : () => {};
 
 // ---- cubie model: [cp0..7, co0..7, ep0..11, eo0..11]
@@ -171,6 +170,19 @@ const FM = table(2048, fromFlip, flip, ALL);
 const SSM = table(11880, fromSS, sliceS, ALL);
 const CPM = table(40320, fromCP, cpr, ALL);
 const EPM = table(40320, fromEP, epr, G1M);
+// corner-permutation distance to solved, over all 18 moves: an admissible lower bound on the
+// moves still needed to solve the whole cube, used to prune the deep phase-1 search.
+const CPD = new Uint8Array(40320).fill(255);
+CPD[0] = 0;
+for (let d = 0, n = 1; n; d++) {
+  n = 0;
+  for (let i = 0; i < 40320; i++)
+    if (CPD[i] === d)
+      for (let m = 0; m < 18; m++) {
+        const j = CPM[i * 18 + m];
+        if (CPD[j] === 255) ((CPD[j] = d + 1), n++);
+      }
+}
 const SL = new Uint16Array(11880);
 for (let x = 0; x < 11880; x++) SL[x] = (x / 24) | 0;
 const SS0 = sliceS(ID);
@@ -369,6 +381,7 @@ const FACE = Int32Array.from(ALL, (m) => (m / 3) | 0);
 const NG1 = ALL.filter((m) => !G1(m));
 function p1(g, pf, t, f, s, cp) {
   if (++nodes > limit) return;
+  if (Bm.length + g + CPD[cp] >= best) return;
   const r = d1 - g - 1;
   if (r === 0) {
     for (const m of NG1) {
@@ -397,8 +410,10 @@ function p1(g, pf, t, f, s, cp) {
     const cs = CS[f2 * 495 + sl];
     const v = getP((cs >> 3) * 2187 + TC[t2 * 8 + (cs & 7)]);
     if (v === 0 ? r <= EXP : v > r + 1) continue;
+    const cp2 = CPM[cp * 18 + m];
+    if (Bm.length + g + 1 + CPD[cp2] >= best) continue;
     path[g] = m;
-    p1(g + 1, fc, t2, f2, s2, CPM[cp * 18 + m]);
+    p1(g + 1, fc, t2, f2, s2, cp2);
   }
 }
 
@@ -498,10 +513,8 @@ for (let k = 0; k < ids.length; k++) {
   best = 99;
   bestSol = null;
   nodes = 0;
-  // let a hard cube draw most of the pool; keep RESERVE nodes for each cube still to come,
-  // enough to solve an easy one. Easy cubes prove optimal early and spend far under their cap,
-  // so the pool flows to whichever cubes need it, wherever they fall in the set.
-  limit = Math.max(RESERVE, TOTAL - spent - RESERVE * (ids.length - 1 - k));
+  // an equal share of the node budget per cube, rolling forward whatever an earlier cube left unused.
+  limit = (TOTAL - spent) / (ids.length - k);
   const lb = Math.max(...ST.map((a) => a[0][4]));
   for (let more = 0; !bestSol && !eq(X, ID); more++) {
     if (more) limit += 1e6; // nothing found yet: search on
